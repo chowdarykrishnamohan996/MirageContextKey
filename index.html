@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neural Homophonic Cipher</title>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #2f81f7;
+      --green: #3fb950;
+      --red: #f85149;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 16px;
+      display: flex;
+      justify-content: center;
+    }
+    .container { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 16px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    h1 { font-size: 1.25rem; margin: 0 0 4px; }
+    h2 { font-size: 1rem; margin: 0 0 12px; color: var(--accent); }
+    p.sub { color: var(--muted); font-size: 0.85rem; margin: 0; }
+    textarea {
+      width: 100%;
+      min-height: 90px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-family: ui-monospace, monospace;
+      font-size: 0.9rem;
+      resize: vertical;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 9px 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary { background: #21262d; border: 1px solid var(--border); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .output {
+      margin-top: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-family: ui-monospace, monospace;
+      font-size: 0.85rem;
+      word-break: break-all;
+      min-height: 44px;
+    }
+    .stats { font-size: 0.8rem; color: var(--muted); margin-top: 6px; }
+    .badge-ok { color: var(--green); font-weight: 600; }
+    .badge-err { color: var(--red); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Neural Homophonic Cipher Terminal</h1>
+      <p class="sub">300-token inverse-weighted codebook + uncapped low-frequency chaff + browser ONNX neural decoder.</p>
+      <div id="modelStatus" class="stats" style="margin-top:8px;">Status: Loading neural weights from repository...</div>
+    </div>
+
+    <!-- ENCODER -->
+    <div class="card">
+      <h2>1. Encode Plaintext</h2>
+      <textarea id="plainInput" placeholder="Type message to encode (e.g. MEET ME BY THE OLD STATION)..."></textarea>
+      <div class="row">
+        <label style="font-size:0.85rem;">Chaff Prob: <span id="probVal">0.22</span></label>
+        <input type="range" id="noiseProb" min="0" max="0.5" step="0.02" value="0.22"
+               oninput="document.getElementById('probVal').innerText = Number(this.value).toFixed(2)" />
+        <button onclick="runEncode()">Encode</button>
+        <button class="secondary" onclick="copyText('cipherOutput')">Copy Cipher</button>
+      </div>
+      <div id="cipherOutput" class="output"></div>
+      <div id="encodeStats" class="stats"></div>
+    </div>
+
+    <!-- DECODER -->
+    <div class="card">
+      <h2>2. Neural Network Decoder</h2>
+      <textarea id="cipherInput" placeholder="Paste 5-digit cipher stream here..."></textarea>
+      <div class="row">
+        <button id="decryptBtn" onclick="runDecode()" disabled>Decrypt with Neural Net</button>
+        <button class="secondary" onclick="copyText('decodedOutput')">Copy Result</button>
+      </div>
+      <div id="decodedOutput" class="output"></div>
+      <div id="decodeStats" class="stats"></div>
+    </div>
+  </div>
+
+  <script>
+    const CODEBOOK = {
+      A: ["14127", "22046", "29965", "37884", "45803", "53722", "61641"],
+      B: ["69560", "77479", "85398", "93317", "11236", "19155", "27074", "34993", "42912", "50831", "58750", "66669", "74588", "82507"],
+      C: ["90426", "98345", "16264", "24183", "32102", "40021", "47940", "55859", "63778", "71697", "79616"],
+      D: ["87535", "95454", "13373", "21292", "29211", "37130", "45049", "52968", "60887", "68806"],
+      E: ["76725", "84644", "92563", "10482", "18401", "26320"],
+      F: ["34239", "42158", "50077", "57996", "65915", "73834", "81753", "89672", "97591", "15510", "23429", "31348"],
+      G: ["39267", "47186", "55105", "63024", "70943", "78862", "86781", "94700", "12619", "20538", "28457", "36376"],
+      H: ["44295", "52214", "60133", "68052", "75971", "83890", "91809", "99728", "17647"],
+      I: ["25566", "33485", "41404", "49323", "57242", "65161", "73080", "80999"],
+      J: ["88918", "96837", "14756", "22675", "30594", "38513", "46432", "54351", "62270", "70189", "78108", "86027", "93946", "11865", "19784", "27703", "35622"],
+      K: ["43541", "51460", "59379", "67298", "75217", "83136", "91055", "98974", "16893", "24812", "32731", "40650", "48569", "56488", "64407", "72326"],
+      L: ["80245", "88164", "96083", "14002", "21921", "29840", "37759", "45678", "53597", "61516"],
+      M: ["69435", "77354", "85273", "93192", "11111", "19030", "26949", "34868", "42787", "50706", "58625"],
+      N: ["66544", "74463", "82382", "90301", "98220", "16139", "24058", "31977"],
+      O: ["39896", "47815", "55734", "63653", "71572", "79491", "87410"],
+      P: ["95329", "13248", "21167", "29086", "37005", "44924", "52843", "60762", "68681", "76600", "84519", "92438", "10357"],
+      Q: ["18276", "26195", "34114", "42033", "49952", "57871", "65790", "73709", "81628", "89547", "97466", "15385", "23304", "31223", "39142", "47061", "54980", "62899"],
+      R: ["70818", "78737", "86656", "94575", "12494", "20413", "28332", "36251", "44170"],
+      S: ["52089", "60008", "67927", "75846", "83765", "91684", "99603", "17522"],
+      T: ["25441", "33360", "41279", "49198", "57117", "65036"],
+      U: ["72955", "80874", "88793", "96712", "14631", "22550", "30469", "38388", "46307", "54226", "62145"],
+      V: ["70064", "77983", "85902", "93821", "11740", "19659", "27578", "35497", "43416", "51335", "59254", "67173", "75092", "83011", "90930"],
+      W: ["98849", "16768", "24687", "32606", "40525", "48444", "56363", "64282", "72201", "80120", "88039", "95958"],
+      X: ["13877", "21796", "29715", "37634", "45553", "53472", "61391", "69310", "77229", "85148", "93067", "10986", "18905", "26824", "34743", "42662", "50581"],
+      Y: ["58500", "66419", "74338", "82257", "90176", "98095", "16014", "23933", "31852", "39771", "47690", "55609", "63528"],
+      Z: ["71447", "79366", "87285", "95204", "13123", "21042", "28961", "36880", "44799", "52718", "60637", "68556", "76475", "84394", "92313", "10232", "18151", "26070", "33989", "41908"]
+    };
+
+    const LOW_FREQ_LETTERS = ["Z", "Q", "J", "X", "K", "V"];
+    const NOISE_CODES = LOW_FREQ_LETTERS.flatMap(ch => CODEBOOK[ch]);
+    const ALL_CODES = Object.values(CODEBOOK).flat().sort();
+    const codeToId = {};
+    ALL_CODES.forEach((code, idx) => { codeToId[code] = idx + 2; });
+
+    const TGT_CHARS = ["<PAD>", "<BOS>", "<EOS>", " ", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+    let encSession = null;
+    let decSession = null;
+
+    window.addEventListener("DOMContentLoaded", async () => {
+      const statusEl = document.getElementById("modelStatus");
+      try {
+        [encSession, decSession] = await Promise.all([
+          ort.InferenceSession.create("./cipher_encoder.onnx", { executionProviders: ["wasm"] }),
+          ort.InferenceSession.create("./cipher_decoder.onnx", { executionProviders: ["wasm"] })
+        ]);
+        statusEl.innerHTML = `Status: <span class="badge-ok">Neural network ready</span>`;
+        document.getElementById("decryptBtn").disabled = false;
+      } catch (err) {
+        statusEl.innerHTML = `Status: <span class="badge-err">Failed to load .onnx files (${err.message}). Ensure cipher_encoder.onnx and cipher_decoder.onnx are uploaded in the same folder as index.html.</span>`;
+      }
+    });
+
+    function runEncode() {
+      const raw = document.getElementById("plainInput").value.toUpperCase().replace(/[^A-Z ]+/g, " ").replace(/\s+/g, " ").trim();
+      const noiseProb = parseFloat(document.getElementById("noiseProb").value);
+      const lastUsed = {};
+      const tokens = [];
+      let realCount = 0, chaffCount = 0;
+
+      for (const ch of raw) {
+        if (ch === " ") continue;
+        const pool = CODEBOOK[ch];
+        const candidates = pool.filter(c => c !== lastUsed[ch]);
+        const activePool = candidates.length ? candidates : pool;
+        const chosen = activePool[Math.floor(Math.random() * activePool.length)];
+        lastUsed[ch] = chosen;
+        tokens.push(chosen);
+        realCount++;
+
+        while (Math.random() < noiseProb) {
+          tokens.push(NOISE_CODES[Math.floor(Math.random() * NOISE_CODES.length)]);
+          chaffCount++;
+        }
+      }
+
+      const cipherStr = tokens.join("");
+      document.getElementById("cipherOutput").innerText = cipherStr;
+      document.getElementById("cipherInput").value = cipherStr;
+      document.getElementById("encodeStats").innerText =
+        `Total: ${tokens.length} tokens (${cipherStr.length} digits) | Real: ${realCount} | Chaff: ${chaffCount}`;
+    }
+
+    async function runDecode() {
+      if (!encSession || !decSession) return;
+      const digits = document.getElementById("cipherInput").value.replace(/\D/g, "");
+      if (digits.length < 5) return;
+
+      const btn = document.getElementById("decryptBtn");
+      btn.disabled = true;
+      btn.innerText = "Decoding...";
+
+      try {
+        const chunks = [];
+        for (let i = 0; i + 5 <= digits.length; i += 5) {
+          chunks.push(digits.slice(i, i + 5));
+        }
+
+        const srcIds = chunks.map(c => BigInt(codeToId[c] ?? 1));
+        const srcTensor = new ort.Tensor("int64", BigInt64Array.from(srcIds), [1, srcIds.length]);
+
+        const encOut = await encSession.run({ src: srcTensor });
+        const memory = encOut.memory;
+        const noiseData = encOut.noise_logits.data;
+
+        let flaggedChaff = 0;
+        for (let i = 0; i < chunks.length; i++) {
+          if (noiseData[i * 2 + 1] > noiseData[i * 2]) flaggedChaff++;
+        }
+
+        const ys = [1n]; // <BOS>
+        for (let step = 0; step < 120; step++) {
+          const tgtTensor = new ort.Tensor("int64", BigInt64Array.from(ys), [1, ys.length]);
+          const decOut = await decSession.run({ tgt_in: tgtTensor, memory: memory });
+          const logits = decOut.logits.data;
+          const offset = (ys.length - 1) * TGT_CHARS.length;
+
+          let bestId = 0, bestVal = -Infinity;
+          for (let v = 0; v < TGT_CHARS.length; v++) {
+            if (logits[offset + v] > bestVal) {
+              bestVal = logits[offset + v];
+              bestId = v;
+            }
+          }
+          if (bestId === 2) break; // <EOS>
+          ys.push(BigInt(bestId));
+        }
+
+        const decoded = ys.slice(1).map(id => TGT_CHARS[Number(id)]).join("");
+        document.getElementById("decodedOutput").innerText = decoded;
+        document.getElementById("decodeStats").innerText =
+          `Processed ${chunks.length} tokens | Flagged ~${flaggedChaff} chaff tokens`;
+      } finally {
+        btn.disabled = false;
+        btn.innerText = "Decrypt with Neural Net";
+      }
+    }
+
+    function copyText(elId) {
+      const el = document.getElementById(elId);
+      const val = el.value !== undefined ? el.value : el.innerText;
+      navigator.clipboard.writeText(val);
+    }
+  </script>
+</body>
+</html>
