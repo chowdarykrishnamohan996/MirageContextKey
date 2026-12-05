@@ -164,45 +164,21 @@
         statusEl.innerHTML = `Status: <span class="badge-err">Failed to load .onnx files (${err.message}). Ensure cipher_encoder.onnx and cipher_decoder.onnx are uploaded in the same folder as index.html.</span>`;
       }
     });
-
-    function runEncode() {
-      const raw = document.getElementById("plainInput").value.toUpperCase().replace(/[^A-Z ]+/g, " ").replace(/\s+/g, " ").trim();
-      const noiseProb = parseFloat(document.getElementById("noiseProb").value);
-      const lastUsed = {};
-      const tokens = [];
-      let realCount = 0, chaffCount = 0;
-
-      for (const ch of raw) {
-        if (ch === " ") continue;
-        const pool = CODEBOOK[ch];
-        const candidates = pool.filter(c => c !== lastUsed[ch]);
-        const activePool = candidates.length ? candidates : pool;
-        const chosen = activePool[Math.floor(Math.random() * activePool.length)];
-        lastUsed[ch] = chosen;
-        tokens.push(chosen);
-        realCount++;
-
-        while (Math.random() < noiseProb) {
-          tokens.push(NOISE_CODES[Math.floor(Math.random() * NOISE_CODES.length)]);
-          chaffCount++;
-        }
-      }
-
-      const cipherStr = tokens.join("");
-      document.getElementById("cipherOutput").innerText = cipherStr;
-      document.getElementById("cipherInput").value = cipherStr;
-      document.getElementById("encodeStats").innerText =
-        `Total: ${tokens.length} tokens (${cipherStr.length} digits) | Real: ${realCount} | Chaff: ${chaffCount}`;
-    }
-
-    async function runDecode() {
+    
+async function runDecode() {
       if (!encSession || !decSession) return;
       const digits = document.getElementById("cipherInput").value.replace(/\D/g, "");
-      if (digits.length < 5) return;
+      const outEl = document.getElementById("decodedOutput");
+      const statsEl = document.getElementById("decodeStats");
+      if (digits.length < 5) {
+        outEl.innerText = "Enter at least 5 digits (1 token).";
+        return;
+      }
 
       const btn = document.getElementById("decryptBtn");
       btn.disabled = true;
       btn.innerText = "Decoding...";
+      outEl.innerText = "Running ONNX inference...";
 
       try {
         const chunks = [];
@@ -241,20 +217,17 @@
         }
 
         const decoded = ys.slice(1).map(id => TGT_CHARS[Number(id)]).join("");
-        document.getElementById("decodedOutput").innerText = decoded;
-        document.getElementById("decodeStats").innerText =
-          `Processed ${chunks.length} tokens | Flagged ~${flaggedChaff} chaff tokens`;
+        outEl.innerText = decoded || "(Empty output - model predicted immediate <EOS>)";
+        statsEl.innerText = `Processed ${chunks.length} tokens | Flagged ~${flaggedChaff} chaff tokens`;
+      } catch (err) {
+        outEl.innerText = "Decoder Error: " + err.message;
+        statsEl.innerText = "Check input dimensions or ONNX opset compatibility.";
       } finally {
         btn.disabled = false;
         btn.innerText = "Decrypt with Neural Net";
       }
     }
-
-    function copyText(elId) {
-      const el = document.getElementById(elId);
-      const val = el.value !== undefined ? el.value : el.innerText;
-      navigator.clipboard.writeText(val);
-    }
+    
   </script>
 </body>
 </html>
